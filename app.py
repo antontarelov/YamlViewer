@@ -14,7 +14,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-app = FastAPI(title="YAML Viewer", docs_url=None, redoc_url=None)
+app = FastAPI(title="Archive", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 MAX_UPLOAD = 75 * 1024 * 1024
@@ -74,14 +74,14 @@ async def home():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "app": "yaml-viewer"}
+    return {"ok": True, "app": "archive"}
 
 
 @app.post("/api/upload")
 async def upload(files: list[UploadFile] = File(...)):
     clean_expired()
     if not files:
-        raise HTTPException(400, "Choose at least one YAML file or ZIP archive.")
+        raise HTTPException(400, "Choose a YAML, JSON file or ZIP archive.")
 
     yaml_items: list[tuple[str, bytes]] = []
     assets: dict[str, tuple[bytes, str]] = {}
@@ -107,7 +107,7 @@ async def upload(files: list[UploadFile] = File(...)):
                 if total_unpacked > MAX_UNPACKED:
                     raise HTTPException(413, "Unpacked ZIP contents exceed the 160 MB safety limit.")
                 ext = PurePosixPath(member).suffix.lower()
-                if ext in (".yaml", ".yml"):
+                if ext in (".yaml", ".yml", ".json"):
                     if info.file_size <= MAX_YAML:
                         yaml_items.append((member, archive.read(info)))
                 elif ext in IMAGE_EXTS and info.file_size <= 20 * 1024 * 1024:
@@ -118,13 +118,13 @@ async def upload(files: list[UploadFile] = File(...)):
                         ".bmp": "image/bmp",
                     }.get(ext, "application/octet-stream")
                     assets[member] = (content, mime)
-        elif filename.lower().endswith((".yaml", ".yml")):
+        elif filename.lower().endswith((".yaml", ".yml", ".json")):
             yaml_items.append((filename, data))
         else:
-            raise HTTPException(400, f"Unsupported file: {filename}. Upload .yaml, .yml or .zip.")
+            raise HTTPException(400, f"Unsupported file: {filename}. Upload .yaml, .yml, .json or .zip.")
 
     if not yaml_items:
-        raise HTTPException(400, "No .yaml or .yml files found in the upload.")
+        raise HTTPException(400, "No supported .yaml, .yml or .json data files found in the upload.")
     if len(yaml_items) > MAX_FILES:
         raise HTTPException(413, "Too many YAML files (maximum 500).")
 
