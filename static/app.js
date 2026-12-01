@@ -1,104 +1,30 @@
-const $ = (s) => document.querySelector(s);
-const dropzone = $("#dropzone"), input = $("#file-input"), workspace = $("#workspace"), intro = $("#intro");
-let state = { files: [], assets: [], session: "", active: 0, mode: "visual" };
-let toastTimer;
-function toast(message) { const el=$("#toast"); el.textContent=message; el.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove("show"),2800); }
-function esc(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
-function isImageKey(key) { return /image|photo|picture|preview|thumbnail|cover|attachment|media/i.test(String(key)); }
-function isUrl(value) { return typeof value === "string" && /^https?:\/\//i.test(value); }
-function assetFor(value) {
-  if (typeof value !== "string") return null;
-  const normalized=value.replace(/^\.\//,"").replace(/^\//,"");
-  return state.assets.find(a => a.name === normalized || a.name.endsWith("/"+normalized) || a.name.split("/").pop()===normalized.split("/").pop());
-}
-function mediaMarkup(key, value) {
-  const values = Array.isArray(value) ? value : [value], found=[];
-  for (const v of values) {
-    if (typeof v === "string") {
-      const asset=assetFor(v);
-      if (asset) found.push({url:asset.url,download:asset.url.replace("/api/asset/","/api/download/"),name:asset.name});
-      else if (isUrl(v)) found.push({url:v,download:v,name:v.split("/").pop().split("?")[0]||"image"});
-    } else if (v && typeof v === "object") {
-      for (const val of Object.values(v)) if (typeof val==="string" && (isUrl(val)||assetFor(val))) {
-        const a=assetFor(val); found.push({url:a?a.url:val,download:a?a.url.replace("/api/asset/","/api/download/"):val,name:a?a.name:"image"});
-      }
-    }
-  }
-  if (!found.length) return "";
-  return '<div class="media-grid">'+found.slice(0,12).map(m=>'<div class="media-item"><img loading="lazy" src="'+esc(m.url)+'" alt="'+esc(key)+'" onerror="this.parentElement.style.display=\'none\'"><a class="media-download" href="'+esc(m.download)+'" download>↓ Save</a></div>').join("")+'</div>';
-}
-function flattenMeta(obj) {
-  const entries=[];
-  for (const [k,v] of Object.entries(obj)) if (v!==null && typeof v!=="object" && /date|time|created|published|author|owner|likes|views|comments|reposts|url|link|id|type|status/i.test(k)) entries.push([k,v]);
-  return entries.slice(0,12);
-}
-function findText(obj) {
-  for (const [k,v] of Object.entries(obj)) if (/^(text|message|content|caption|description|body|post_text)$/i.test(k) && typeof v==="string" && v.trim()) return [k,v];
-  return null;
-}
-function renderPost(obj, title) {
-  const text=findText(obj), titleValue=obj.title || obj.name || obj.subject || title, media=[];
-  for (const [k,v] of Object.entries(obj)) if (isImageKey(k)) media.push(mediaMarkup(k,v));
-  const meta=flattenMeta(obj);
-  const textHtml=text?'<div class="post-body">'+esc(text[1])+'</div>':"";
-  return '<article class="post-card"><div class="post-head"><div><div class="post-kicker">CONTENT PREVIEW</div><div class="post-title">'+esc(titleValue)+'</div></div><span class="type-pill">Structured data</span></div>'+textHtml+(meta.length?'<div class="post-meta">'+meta.map(([k,v])=>'<span class="meta-chip">'+esc(k)+' · '+esc(v)+'</span>').join("")+'</div>':"")+media.join("")+'</article>';
-}
-function renderValue(key,value,depth=0) {
-  if (depth>8) return '<span class="kv-value">Nested value hidden</span>';
-  if (value===null || typeof value!=="object") {
-    if (typeof value==="string" && isUrl(value)) return '<a class="kv-value" href="'+esc(value)+'" target="_blank" rel="noreferrer">'+esc(value)+'</a>';
-    return '<span class="kv-value">'+esc(value===null?"null":value)+'</span>';
-  }
-  if (Array.isArray(value)) return '<div class="kv-value nested-list">'+value.slice(0,100).map((v,i)=>'<div class="array-item"><span class="kv-key">['+i+']</span>'+renderValue(String(i),v,depth+1)+'</div>').join("")+(value.length>100?'<small>… '+(value.length-100)+' more items</small>':"")+'</div>';
-  return '<div class="kv-value nested-list">'+Object.entries(value).slice(0,150).map(([k,v])=>'<div class="array-item"><div class="kv-key">'+esc(k)+'</div>'+renderValue(k,v,depth+1)+'</div>').join("")+'</div>';
-}
-function renderDocument(doc,title,index) {
-  if (doc===null || doc===undefined) return '<div class="data-card"><h3>Empty document</h3></div>';
-  if (Array.isArray(doc)) return '<div class="data-card"><div class="data-card-head"><h3>'+esc(title)+' · '+(index+1)+'</h3><span class="type-pill">Array · '+doc.length+' items</span></div>'+renderValue("items",doc)+'</div>';
-  if (typeof doc!=="object") return '<div class="data-card"><div class="data-card-head"><h3>'+esc(title)+'</h3><span class="type-pill">'+typeof doc+'</span></div>'+renderValue("value",doc)+'</div>';
-  const hasContent=findText(doc), hasMedia=Object.keys(doc).some(isImageKey);
-  let html="";
-  if (hasContent || hasMedia) html+=renderPost(doc,title);
-  const filtered=Object.fromEntries(Object.entries(doc).filter(([k])=>!(hasContent&&/^(text|message|content|caption|description|body|post_text)$/i.test(k)) && !(hasMedia&&isImageKey(k))));
-  if (Object.keys(filtered).length) html+='<section class="data-card"><div class="data-card-head"><h3>'+(hasContent||hasMedia?"More details":esc(title))+'</h3><span class="type-pill">Object · '+Object.keys(doc).length+' fields</span></div><div class="kv-list">'+Object.entries(filtered).map(([k,v])=>'<div class="kv-key">'+esc(k)+'</div>'+renderValue(k,v)).join("")+'</div></section>';
-  return html || '<div class="data-card">'+renderValue("data",doc)+'</div>';
-}
-function renderSidebar() {
-  const query=$("#file-search").value.toLowerCase();
-  $("#file-list").innerHTML=state.files.map((f,i)=>({f,i})).filter(x=>x.f.name.toLowerCase().includes(query)).map(({f,i})=>'<button class="file-item '+(i===state.active?"active":"")+'" data-index="'+i+'"><span class="file-glyph">Y</span><span class="file-name">'+esc(f.name)+'</span><span class="file-count">'+(f.documentsCount||0)+'</span></button>').join("");
-  $("#file-list").querySelectorAll(".file-item").forEach(btn=>btn.addEventListener("click",()=>{state.active=Number(btn.dataset.index);renderSidebar();renderCurrent();}));
-}
-function renderCurrent() {
-  const file=state.files[state.active]; if(!file)return;
-  $("#current-file-name").textContent=file.name;
-  const area=$("#document-area");
-  if(file.error){area.innerHTML='<div class="error-card">'+esc(file.error)+'</div>';return;}
-  if(state.mode==="raw"){area.innerHTML='<pre class="raw-view">'+esc(file.raw||"")+'</pre>';return;}
-  const docs=file.documents||[];
-  area.innerHTML=docs.length?docs.map((d,i)=>renderDocument(d,file.name,i)).join(""):'<div class="empty-state"><div class="empty-symbol">∅</div><h2>No content found.</h2><p>This YAML file contains no documents.</p></div>';
-}
-function setMode(mode){state.mode=mode;document.querySelectorAll(".view-button").forEach(b=>b.classList.toggle("active",b.dataset.mode===mode));renderCurrent();}
-async function uploadFiles(files) {
-  if(!files || !files.length)return;
-  const form=new FormData(); Array.from(files).forEach(f=>form.append("files",f));
-  const button=$("#browse-button"); if(button){button.disabled=true;button.textContent="Reading files…";}
-  try{
-    const response=await fetch("/api/upload",{method:"POST",body:form}), result=await response.json();
-    if(!response.ok)throw new Error(result.detail||"Upload failed.");
-    state={files:result.files,assets:result.assets,session:result.session,active:0,mode:"visual"};
-    intro.classList.add("hidden");workspace.classList.remove("hidden");
-    $("#archive-summary").textContent=result.summary.files+" YAML files · "+result.summary.documents+" documents · "+result.summary.images+" images";
-    document.querySelectorAll(".view-button").forEach(b=>b.classList.toggle("active",b.dataset.mode==="visual"));
-    renderSidebar();renderCurrent();
-    toast("Loaded "+result.summary.files+" YAML file"+(result.summary.files===1?"":"s")+".");
-  }catch(err){toast(err.message||"Something went wrong.");}
-  finally{if(button){button.disabled=false;button.innerHTML='Choose files <span>↗</span>';}}
-}
-$("#browse-button").addEventListener("click",()=>input.click());
-input.addEventListener("change",()=>{uploadFiles(input.files);input.value="";});
-$("#new-upload").addEventListener("click",()=>input.click());
-$("#file-search").addEventListener("input",renderSidebar);
-document.querySelectorAll(".view-button").forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.mode)));
-["dragenter","dragover"].forEach(event=>dropzone.addEventListener(event,e=>{e.preventDefault();dropzone.classList.add("dragover");}));
-["dragleave","drop"].forEach(event=>dropzone.addEventListener(event,e=>{e.preventDefault();dropzone.classList.remove("dragover");}));
-dropzone.addEventListener("drop",e=>uploadFiles(e.dataTransfer.files));
+const $=s=>document.querySelector(s),dropzone=$("#dropzone"),input=$("#file-input"),workspace=$("#workspace"),intro=$("#intro");
+let state={files:[],assets:[],session:"",active:0,mode:"feed",posts:[],group:{}},toastTimer;
+function toast(m){const e=$("#toast");e.textContent=m;e.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove("show"),2800)}
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+const isObj=v=>v&&typeof v==="object"&&!Array.isArray(v);
+function pick(o,ks){if(!isObj(o))return;for(const k of ks)if(o[k]!==undefined&&o[k]!==null&&o[k]!=="")return o[k]}
+function count(v){return isObj(v)?pick(v,["count","total","value"]):v}
+function fmt(v){v=count(v);return v===undefined?"":new Intl.NumberFormat().format(Number(v)||0)}
+function dateFmt(v){if(v===undefined||v===null||v==="")return "";const d=typeof v==="number"||/^\d{9,}$/.test(String(v))?new Date(Number(v)*1000):new Date(v);return isNaN(d)?String(v):d.toLocaleString(undefined,{year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}
+const isUrl=v=>typeof v==="string"&&/^https?:\/\//i.test(v);
+function asset(v){if(typeof v!=="string")return null;const n=v.replace(/^\.\//,"").replace(/^\//,"");return state.assets.find(a=>a.name===n||a.name.endsWith("/"+n)||a.name.split("/").pop()===n.split("/").pop())}
+function bestPhoto(o){if(!isObj(o))return null;const ss=Array.isArray(o.sizes)?o.sizes:[],b=ss.filter(x=>x&&x.url).sort((a,b)=>(b.width||0)*(b.height||0)-(a.width||0)*(a.height||0))[0];if(b)return {url:b.url,download:b.url,name:"photo"};const v=pick(o,["url","src","photo_2560","photo_1280","photo_807","photo_604","photo_130","photo_75","path","file","filename"]);if(typeof v==="string"){const a=asset(v);return a?{url:a.url,download:a.url.replace("/api/asset/","/api/download/"),name:a.name}:isUrl(v)?{url:v,download:v,name:"photo"}:null}return null}
+function postMedia(p){const out=[],seen=new Set();function add(v){if(Array.isArray(v)){v.forEach(add);return}if(typeof v==="string"){const a=asset(v),m=a?{url:a.url,download:a.url.replace("/api/asset/","/api/download/"),name:a.name}:isUrl(v)?{url:v,download:v,name:"image"}:null;if(m&&!seen.has(m.url)){seen.add(m.url);out.push(m)}return}if(!isObj(v))return;if(v.type==="photo"&&isObj(v.photo)){const m=bestPhoto(v.photo);if(m&&!seen.has(m.url)){seen.add(m.url);out.push(m)}}const m=bestPhoto(v);if(m&&!seen.has(m.url)){seen.add(m.url);out.push(m)}for(const [k,x] of Object.entries(v))if(/photo|image|file|path|url|src|attachment/i.test(k)||Array.isArray(x))add(x)}add(p.attachments);add(p.photos);add(p.media);add(p.images);return out.slice(0,20)}
+function postText(p){const t=pick(p,["text","message","caption","post_text","content","description"]);return typeof t==="string"?t:""}
+function isPost(o){return isObj(o)&&typeof pick(o,["text","message","post_text","content"])==="string"&&["date","attachments","likes","comments","reposts","views","from_id","owner_id","post_id","id"].some(k=>o[k]!==undefined)}
+function collect(v,file,out,d=0){if(d>9||v==null)return;if(Array.isArray(v)){v.forEach(x=>collect(x,file,out,d+1));return}if(!isObj(v))return;for(const k of ["post","item","data","response"])if(isObj(v[k])&&isPost(v[k])){out.push({post:v[k],file});return}if(isPost(v)){out.push({post:v,file});return}for(const [k,x] of Object.entries(v))if(["posts","items","wall","entries","data","response"].includes(k.toLowerCase()))collect(x,file,out,d+1)}
+function buildIndex(){const found=[];state.group={};for(const f of state.files){const n=f.name.toLowerCase();if(n.includes("metadata/group")||n.endsWith("group.yaml")||n.endsWith("group.yml")){const d=(f.documents||[])[0];if(isObj(d))state.group=Object.assign(state.group,d)}for(const d of f.documents||[])collect(d,f.name,found)}const m=new Map();for(const x of found){const p=x.post,k=String(p.owner_id??"")+":"+String(p.id??p.post_id??postText(p).slice(0,60));if(!m.has(k))m.set(k,x)}state.posts=[...m.values()].sort((a,b)=>(Number(b.post.date)||0)-(Number(a.post.date)||0))}
+function avatar(url,name){return url?'<img class="vk-avatar" src="'+esc(url)+'" alt="" loading="lazy" onerror="this.style.display=\'none\'">':'<div class="vk-avatar fallback-avatar">'+esc((name||"V").trim().charAt(0).toUpperCase())+'</div>'}
+function groupPhoto(){const v=pick(state.group,["photo_200","photo_100","photo_50","photo","avatar","image"]);return typeof v==="string"?v:isObj(v)?pick(v,["url","src"]):""}
+function commentsArray(p){const c=p.comments;if(Array.isArray(c))return c;if(isObj(c))return Array.isArray(c.items)?c.items:Array.isArray(c.comments)?c.comments:[];return []}
+function renderComments(p){const cs=commentsArray(p);if(!cs.length)return "";return '<section class="vk-comments"><div class="vk-comments-title">Comments <span>'+cs.length+'</span></div>'+cs.slice(0,8).map(c=>{const n=pick(c,["from_name","author_name","name","screen_name"])||("User "+(c.from_id??""));return '<div class="vk-comment">'+avatar(pick(c,["photo","avatar","photo_50"]),n)+'<div class="vk-comment-body"><strong>'+esc(n)+'</strong><p>'+esc(pick(c,["text","message","body"])||"")+'</p><time>'+esc(dateFmt(c.date))+'</time></div></div>'}).join("")+(cs.length>8?'<div class="vk-more-comments">+'+(cs.length-8)+' more comments in archive</div>':"")+'</section>'}
+function renderPost(x){const p=x.post,g=pick(state.group,["name","title","screen_name"])||"VK publication",author=pick(p,["from_name","author_name","author","owner_name"])||g,photo=pick(p,["author_avatar","avatar","photo_50"])||groupPhoto(),media=postMedia(p),likes=fmt(p.likes),views=fmt(p.views),com=fmt(p.comments),reposts=fmt(p.reposts),text=postText(p);const pics=media.length?'<div class="vk-media '+(media.length===1?"single":"")+'">'+media.map(m=>'<a class="vk-media-item" href="'+esc(m.url)+'" target="_blank" rel="noreferrer"><img src="'+esc(m.url)+'" loading="lazy" alt="Post attachment"><span class="vk-save" data-download="'+esc(m.download)+'" data-name="'+esc(m.name.split("/").pop())+'">↓ Save</span></a>').join("")+'</div>':"";const stats=[likes&&'<span>♥ <b>'+likes+'</b></span>',com&&'<span>▢ <b>'+com+'</b></span>',reposts&&'<span>↗ <b>'+reposts+'</b></span>',views&&'<span>◉ <b>'+views+'</b></span>'].filter(Boolean).join("");return '<article class="vk-post"><header class="vk-post-header">'+avatar(photo,author)+'<div class="vk-author"><strong>'+esc(author)+'</strong><time>'+esc(dateFmt(p.date||p.created_at||p.timestamp))+'</time></div><span class="vk-brand">vk</span></header>'+(text?'<div class="vk-post-text">'+esc(text)+'</div>':"")+pics+'<div class="vk-post-stats"><div class="vk-reactions"><span class="heart">♥</span>'+(likes?'<b>'+likes+'</b>':"")+'</div><div class="vk-statline">'+stats+'</div></div>'+renderComments(p)+'<div class="vk-source">'+esc(x.file)+'</div></article>'}
+function renderFeed(){const a=$("#document-area");if(!state.posts.length){a.innerHTML='<div class="empty-state"><div class="empty-symbol">⌕</div><h2>No VK posts detected.</h2><p>Open Files to inspect the archive. The export may use a different data structure.</p></div>';return}a.innerHTML='<div class="feed-heading"><div><span class="section-label">VK ARCHIVE</span><h2>Publications</h2><p>'+state.posts.length+' posts found</p></div><span class="feed-filter">Newest first ↓</span></div>'+state.posts.map(renderPost).join("");a.querySelectorAll(".vk-save").forEach(b=>b.addEventListener("click",async e=>{e.preventDefault();e.stopPropagation();try{const r=await fetch(b.dataset.download),blob=await r.blob(),u=URL.createObjectURL(blob),a=document.createElement("a");a.href=u;a.download=b.dataset.name||"image";a.click();URL.revokeObjectURL(u)}catch{toast("Could not save this image")}}))}
+function renderSidebar(){const q=$("#file-search").value.toLowerCase();$("#file-list").innerHTML=state.files.map((f,i)=>({f,i})).filter(x=>x.f.name.toLowerCase().includes(q)).map(({f,i})=>'<button class="file-item '+(i===state.active?"active":"")+'" data-index="'+i+'"><span class="file-glyph">Y</span><span class="file-name">'+esc(f.name)+'</span><span class="file-count">'+(f.documentsCount||0)+'</span></button>').join("");$("#file-list").querySelectorAll(".file-item").forEach(b=>b.addEventListener("click",()=>{state.active=Number(b.dataset.index);state.mode="file";updateButtons();renderSidebar();renderCurrent()}))}
+function renderValue(v,d=0){if(d>7)return '<span class="kv-value">Nested data</span>';if(v===null||typeof v!=="object")return '<span class="kv-value">'+esc(v)+'</span>';if(Array.isArray(v))return '<div class="nested-list">'+v.slice(0,80).map((x,i)=>'<div class="array-item"><div class="kv-key">['+i+']</div>'+renderValue(x,d+1)+'</div>').join("")+'</div>';return '<div class="nested-list">'+Object.entries(v).slice(0,100).map(([k,x])=>'<div class="array-item"><div class="kv-key">'+esc(k)+'</div>'+renderValue(x,d+1)+'</div>').join("")+'</div>'}
+function renderCurrent(){const f=state.files[state.active];if(!f)return;$("#current-file-name").textContent=state.mode==="feed"?"All publications":f.name;const a=$("#document-area");if(state.mode==="feed"){renderFeed();return}if(f.error){a.innerHTML='<div class="error-card">'+esc(f.error)+'</div>';return}if(state.mode==="raw"){a.innerHTML='<pre class="raw-view">'+esc(f.raw||"")+'</pre>';return}a.innerHTML='<div class="file-view-note">Technical file view · use Posts to return to the publication feed.</div>'+(f.documents||[]).map(d=>isPost(d)?renderPost({post:d,file:f.name}):'<section class="data-card"><div class="data-card-head"><h3>'+esc(f.name)+'</h3><span class="type-pill">Archive metadata</span></div><div class="kv-list">'+(isObj(d)?Object.entries(d).map(([k,v])=>'<div class="kv-key">'+esc(k)+'</div>'+renderValue(v)).join(""):renderValue(d))+'</div></section>').join("")}
+function updateButtons(){document.querySelectorAll(".view-button").forEach(b=>b.classList.toggle("active",b.dataset.mode===state.mode))}
+function setMode(m){state.mode=m;updateButtons();renderCurrent()}
+async function uploadFiles(files){if(!files||!files.length)return;const form=new FormData();Array.from(files).forEach(f=>form.append("files",f));const btn=$("#browse-button");if(btn){btn.disabled=true;btn.textContent="Reading files…"}try{const r=await fetch("/api/upload",{method:"POST",body:form}),data=await r.json();if(!r.ok)throw new Error(data.detail||"Upload failed.");state={files:data.files,assets:data.assets,session:data.session,active:0,mode:"feed",posts:[],group:{}};buildIndex();intro.classList.add("hidden");workspace.classList.remove("hidden");$("#archive-summary").textContent=data.summary.files+" YAML files · "+data.summary.documents+" documents · "+data.summary.images+" images";updateButtons();renderSidebar();renderCurrent();toast("Archive loaded · "+state.posts.length+" VK posts detected.")}catch(e){toast(e.message||"Upload failed")}finally{if(btn){btn.disabled=false;btn.innerHTML='Choose files <span>↗</span>'}}}
+$("#browse-button").addEventListener("click",()=>input.click());input.addEventListener("change",()=>{uploadFiles(input.files);input.value=""});$("#new-upload").addEventListener("click",()=>input.click());$("#file-search").addEventListener("input",renderSidebar);document.querySelectorAll(".view-button").forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.mode)));["dragenter","dragover"].forEach(e=>dropzone.addEventListener(e,x=>{x.preventDefault();dropzone.classList.add("dragover")}));["dragleave","drop"].forEach(e=>dropzone.addEventListener(e,x=>{x.preventDefault();dropzone.classList.remove("dragover")}));dropzone.addEventListener("drop",e=>uploadFiles(e.dataTransfer.files));
